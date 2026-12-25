@@ -12,6 +12,11 @@ const getAuthHeaders = () => {
   return {};
 };
 
+const photoUrl = (id) => {
+  const token = localStorage.getItem('authToken');
+  return `${API_URL}/api/photo/${id}${token ? `?token=${token}` : ''}`;
+};
+
 const fetchWithAuth = async (url, options = {}) => {
   const headers = { ...options.headers, ...getAuthHeaders() };
   return fetch(url, { ...options, headers });
@@ -474,7 +479,7 @@ function App() {
 
             <div className="lightbox-image-container">
               <img
-                src={`http://localhost:3000/api/photo/${photos[lightbox.pointIndex][lightbox.photoIndex].id}`}
+                src={photoUrl(photos[lightbox.pointIndex][lightbox.photoIndex].id)}
                 alt="Photo agrandie"
               />
             </div>
@@ -607,7 +612,7 @@ function App() {
                           style={{ cursor: 'pointer' }}
                         >
                           <img
-                            src={`http://localhost:3000/api/photo/${photo.id}`}
+                            src={photoUrl(photo.id)}
                             alt={photo.name}
                           />
                         </div>
