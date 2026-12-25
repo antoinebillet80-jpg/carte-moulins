@@ -1,4 +1,4 @@
-import { signToken } from '../../shared/lib.js';
+import { encryptSecret, signToken } from '../../shared/lib.js';
 
 const SCOPES = 'profile email https://www.googleapis.com/auth/drive';
 
@@ -14,6 +14,8 @@ export async function onRequest({ request, env, params }) {
       redirect_uri: redirectUri,
       response_type: 'code',
       scope: SCOPES,
+      access_type: 'offline',
+      prompt: 'consent',
     });
     return Response.redirect(authUrl.toString(), 302);
   }
@@ -38,7 +40,10 @@ export async function onRequest({ request, env, params }) {
     if (!tokenResponse.ok) {
       return Response.redirect(`${url.origin}/?auth=failed`, 302);
     }
-    const { access_token } = await tokenResponse.json();
+    const { access_token, refresh_token } = await tokenResponse.json();
+    if (!refresh_token) {
+      return Response.redirect(`${url.origin}/?auth=failed`, 302);
+    }
 
     const profileResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
       headers: { Authorization: `Bearer ${access_token}` },
@@ -46,7 +51,12 @@ export async function onRequest({ request, env, params }) {
     const profile = await profileResponse.json();
 
     const token = await signToken(
-      { id: profile.sub, email: profile.email, displayName: profile.name, accessToken: access_token },
+      {
+        id: profile.sub,
+        email: profile.email,
+        displayName: profile.name,
+        rt: await encryptSecret(refresh_token, env.SESSION_SECRET),
+      },
       env.SESSION_SECRET
     );
     return Response.redirect(`${url.origin}/?auth=success&token=${token}`, 302);

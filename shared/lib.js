@@ -48,13 +48,68 @@ export const verifyToken = async (token, secret) => {
   return payload;
 };
 
+const aesKey = async (secret) =>
+  crypto.subtle.importKey(
+    'raw',
+    await crypto.subtle.digest('SHA-256', encoder.encode(secret)),
+    'AES-GCM',
+    false,
+    ['encrypt', 'decrypt']
+  );
+
+export const encryptSecret = async (plaintext, secret) => {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(secret), encoder.encode(plaintext));
+  return toBase64Url(concatBytes([iv, new Uint8Array(cipher)]));
+};
+
+const decryptSecret = async (value, secret) => {
+  const bytes = fromBase64Url(value);
+  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12) }, await aesKey(secret), bytes.slice(12));
+  return decoder.decode(plain);
+};
+
+export class ReauthRequired extends Error {}
+
+const accessTokenCache = new Map();
+
+export const getAccessToken = async (encryptedRefreshToken, env) => {
+  const cached = accessTokenCache.get(encryptedRefreshToken);
+  if (cached && cached.expiresAt > Date.now() + 60_000) return cached.token;
+
+  let refreshToken;
+  try {
+    refreshToken = await decryptSecret(encryptedRefreshToken, env.SESSION_SECRET);
+  } catch {
+    throw new ReauthRequired();
+  }
+
+  const response = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      refresh_token: refreshToken,
+      grant_type: 'refresh_token',
+    }),
+  });
+  if (!response.ok) throw new ReauthRequired();
+
+  const { access_token, expires_in } = await response.json();
+  accessTokenCache.set(encryptedRefreshToken, { token: access_token, expiresAt: Date.now() + expires_in * 1000 });
+  return access_token;
+};
+
 export const driveRequest = async (accessToken, url, init = {}) => {
   const response = await fetch(url, {
     ...init,
     headers: { ...init.headers, Authorization: `Bearer ${accessToken}` },
   });
   if (!response.ok) {
-    throw new Error(`Google Drive ${response.status}: ${await response.text()}`);
+    const error = new Error(`Google Drive ${response.status}: ${await response.text()}`);
+    error.status = response.status;
+    throw error;
   }
   return response;
 };

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import MapComponent from './MapComponent';
 import './App.css';
 
@@ -11,6 +11,9 @@ const getAuthHeaders = () => {
   }
   return {};
 };
+
+const escapeXml = (value) =>
+  String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 
 const photoUrl = (id) => {
   const token = localStorage.getItem('authToken');
@@ -36,6 +39,19 @@ function App() {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [lightbox, setLightbox] = useState(null);
   const [canEdit, setCanEdit] = useState(false);
+  const loadedRef = useRef(false);
+  const unsavedRef = useRef(false);
+
+  useEffect(() => {
+    const warnIfUnsaved = (event) => {
+      if (unsavedRef.current) {
+        event.preventDefault();
+        event.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', warnIfUnsaved);
+    return () => window.removeEventListener('beforeunload', warnIfUnsaved);
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -95,13 +111,16 @@ function App() {
   const loadFromGoogleDrive = async () => {
     if (!user) return;
     setLoading(true);
+    loadedRef.current = false;
     setPoints([]);
     setPhotos({});
     setSelectedPoint(null);
     setFormData({ name: '', desc: '', lat: '', lon: '' });
     try {
       const res = await fetchWithAuth(`${API_URL}/api/gpx`);
-      if (res.ok) {
+      if (res.status === 401) {
+        expireSession();
+      } else if (res.ok) {
         const gpxText = await res.text();
         parseGPX(gpxText);
       } else if (res.status === 404) {
@@ -122,6 +141,9 @@ function App() {
     try {
       const parser = new DOMParser();
       const gpxDoc = parser.parseFromString(gpxText, 'text/xml');
+      if (gpxDoc.querySelector('parsererror')) {
+        throw new Error('GPX invalide');
+      }
       const wpts = gpxDoc.querySelectorAll('wpt');
 
       console.log('📍 Points trouvés dans le GPX:', wpts.length);
@@ -158,15 +180,18 @@ function App() {
       });
 
       console.log('✅ Chargement du Drive:', importedPoints.length, 'points');
+      loadedRef.current = true;
       setPoints(importedPoints);
       setPhotos(importedPhotos);
     } catch (error) {
       console.error('Erreur en parsant le GPX:', error);
+      showNotification('Le fichier GPX sur Drive est illisible : aucune modification ne sera sauvegardée', 'error', 10000);
     }
   };
 
   const saveToGoogleDrive = async () => {
-    if (!user) return;
+    if (!user || !loadedRef.current) return;
+    unsavedRef.current = true;
     try {
       let gpx = `<?xml version="1.0" encoding="UTF-8"?>
 <gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1">
@@ -177,15 +202,15 @@ function App() {
 
       points.forEach((point, idx) => {
         gpx += `  <wpt lat="${point.lat}" lon="${point.lon}">
-    <name>${point.name}</name>
-    <desc>${point.desc || ''}</desc>`;
+    <name>${escapeXml(point.name)}</name>
+    <desc>${escapeXml(point.desc || '')}</desc>`;
 
         if (photos[idx] && photos[idx].length > 0) {
           gpx += `
     <photos>`;
           photos[idx].forEach((photo) => {
             gpx += `
-      <photo id="${photo.id}">${photo.name}</photo>`;
+      <photo id="${escapeXml(photo.id)}">${escapeXml(photo.name)}</photo>`;
           });
           gpx += `
     </photos>`;
@@ -204,12 +229,25 @@ function App() {
         body: JSON.stringify({ gpx }),
       });
 
-      if (res.ok) {
+      if (res.status === 401) {
+        expireSession();
+      } else if (res.ok) {
+        unsavedRef.current = false;
         console.log('✅ Sauvegardé sur Google Drive');
+      } else {
+        showNotification(`Sauvegarde échouée (erreur ${res.status}) : vos dernières modifications ne sont pas enregistrées`, 'error', 10000);
       }
     } catch (error) {
       console.error('Erreur en sauvegardant:', error);
+      showNotification('Sauvegarde impossible : vérifiez votre connexion. Vos dernières modifications ne sont pas enregistrées', 'error', 10000);
     }
+  };
+
+  const expireSession = () => {
+    localStorage.removeItem('authToken');
+    setUser(null);
+    setAutoSaveEnabled(false);
+    showNotification('Session expirée : reconnectez-vous pour continuer à sauvegarder', 'error', 10000);
   };
 
   const handleLogin = () => {
@@ -227,9 +265,9 @@ function App() {
     }
   };
 
-  const showNotification = (message, type = 'success') => {
+  const showNotification = (message, type = 'success', duration = 3000) => {
     setNotification({ message, type });
-    setTimeout(() => setNotification(null), 3000);
+    setTimeout(() => setNotification(null), duration);
   };
 
   const showConfirmation = (message, onConfirm, onCancel) => {
