@@ -20,6 +20,26 @@ const photoUrl = (id) => {
   return `${API_URL}/api/photo/${id}${token ? `?token=${token}` : ''}`;
 };
 
+// Réduit la photo avant envoi (2048 px max, JPEG) : évite les gros envois base64 que le serveur ne peut pas traiter.
+// Si le navigateur ne sait pas lire le format (HEIC par exemple), l'image d'origine est envoyée telle quelle.
+const shrinkPhoto = (dataUrl, fileName) =>
+  new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 2048 / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve({
+        photoData: canvas.toDataURL('image/jpeg', 0.85),
+        fileName: fileName.replace(/\.[^.]+$/, '') + '.jpg',
+      });
+    };
+    img.onerror = () => resolve({ photoData: dataUrl, fileName });
+    img.src = dataUrl;
+  });
+
 const fetchWithAuth = async (url, options = {}) => {
   const headers = { ...options.headers, ...getAuthHeaders() };
   return fetch(url, { ...options, headers });
@@ -316,13 +336,14 @@ function App() {
 
           console.log('⬆️ Téléchargement vers le serveur...');
           const { lat, lon } = points[selectedPoint];
+          const shrunk = await shrinkPhoto(photoData, file.name);
           const res = await fetchWithAuth(`${API_URL}/api/upload-photo`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               mouleName,
-              photoData,
-              fileName: file.name,
+              photoData: shrunk.photoData,
+              fileName: shrunk.fileName,
               lat,
               lon,
             }),

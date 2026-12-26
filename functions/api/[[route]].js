@@ -147,6 +147,9 @@ export async function onRequest({ request, env, params }) {
     }
     console.error(`Erreur sur /api/${segments.join('/')}:`, error.message);
     // Une erreur Drive (fichier introuvable, accès refusé) est une erreur de configuration du serveur, pas un 4xx du client
+    if (error.status) {
+      return json({ error: `Google Drive a refusé l'opération (code ${error.status}). Vérifiez les droits du compte de service.` }, 500);
+    }
     return json({ error: 'Erreur côté serveur' }, 500);
   }
 }
