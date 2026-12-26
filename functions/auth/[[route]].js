@@ -1,6 +1,6 @@
-import { encryptSecret, signToken } from '../../shared/lib.js';
+import { signToken } from '../../shared/lib.js';
 
-const SCOPES = 'profile email https://www.googleapis.com/auth/drive';
+const SCOPES = 'openid email profile';
 
 export async function onRequest({ request, env, params }) {
   const url = new URL(request.url);
@@ -14,8 +14,6 @@ export async function onRequest({ request, env, params }) {
       redirect_uri: redirectUri,
       response_type: 'code',
       scope: SCOPES,
-      access_type: 'offline',
-      prompt: 'consent',
     });
     return Response.redirect(authUrl.toString(), 302);
   }
@@ -40,23 +38,18 @@ export async function onRequest({ request, env, params }) {
     if (!tokenResponse.ok) {
       return Response.redirect(`${url.origin}/?auth=failed`, 302);
     }
-    const { access_token, refresh_token } = await tokenResponse.json();
-    if (!refresh_token) {
-      return Response.redirect(`${url.origin}/?auth=failed`, 302);
-    }
+    const { access_token } = await tokenResponse.json();
 
     const profileResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
       headers: { Authorization: `Bearer ${access_token}` },
     });
     const profile = await profileResponse.json();
+    if (!profile.email_verified) {
+      return Response.redirect(`${url.origin}/?auth=failed`, 302);
+    }
 
     const token = await signToken(
-      {
-        id: profile.sub,
-        email: profile.email,
-        displayName: profile.name,
-        rt: await encryptSecret(refresh_token, env.SESSION_SECRET),
-      },
+      { id: profile.sub, email: profile.email, displayName: profile.name },
       env.SESSION_SECRET
     );
     return Response.redirect(`${url.origin}/?auth=success&token=${token}`, 302);

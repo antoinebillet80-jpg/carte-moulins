@@ -1,10 +1,16 @@
 import {
   GPX_FILE_ID,
-  ReauthRequired,
+  HttpError,
+  assertCanEditAt,
+  canEdit,
+  diffWaypoints,
   driveRequest,
   findOrCreatePhotosFolder,
-  getAccessToken,
+  getServiceAccessToken,
+  grantFor,
   json,
+  loadPermissions,
+  parseWaypoints,
   uploadPhotoToDrive,
   verifyToken,
 } from '../../shared/lib.js';
@@ -43,8 +49,21 @@ const handlers = {
     return new Response(await response.text(), { headers: { 'Content-Type': 'application/gpx+xml' } });
   },
 
-  async saveGpx({ accessToken, request }) {
+  async saveGpx({ accessToken, grant, request }) {
     const { gpx } = await request.json();
+    if (typeof gpx !== 'string') throw new HttpError(400, 'Données invalides');
+
+    const proposed = parseWaypoints(gpx);
+    const current = await (await driveRequest(accessToken, `${DRIVE_API}/files/${GPX_FILE_ID}?alt=media`)).text();
+    const { removed, added } = diffWaypoints(parseWaypoints(current), proposed);
+    if (removed.length === 0 && added.length === 0) {
+      return json({ id: GPX_FILE_ID, message: 'Aucun changement' });
+    }
+
+    for (const point of [...removed, ...added]) {
+      await assertCanEditAt(grant, point.lat, point.lon, point.name);
+    }
+
     await driveRequest(accessToken, `${DRIVE_UPLOAD}/files/${GPX_FILE_ID}?uploadType=media`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/gpx+xml' },
@@ -53,12 +72,8 @@ const handlers = {
     return json({ id: GPX_FILE_ID, message: 'Fichier mis à jour' });
   },
 
-  async getPermissions({ accessToken, user }) {
-    const response = await driveRequest(accessToken, `${DRIVE_API}/files/${GPX_FILE_ID}?fields=permissions`);
-    const { permissions = [] } = await response.json();
-    const mine = permissions.find((p) => p.emailAddress === user.email);
-    const canEdit = Boolean(mine && (mine.role === 'owner' || mine.role === 'editor'));
-    return json({ canEdit });
+  async getPermissions({ grant }) {
+    return json({ canEdit: canEdit(grant) });
   },
 
   async getPhoto({ accessToken, fileId }) {
@@ -71,11 +86,12 @@ const handlers = {
     });
   },
 
-  async uploadPhoto({ accessToken, request }) {
-    const { mouleName, photoData, fileName } = await request.json();
+  async uploadPhoto({ accessToken, grant, request }) {
+    const { mouleName, photoData, fileName, lat, lon } = await request.json();
     if (!mouleName || !photoData || !fileName) {
-      return json({ error: 'Données manquantes' }, 400);
+      throw new HttpError(400, 'Données manquantes');
     }
+    await assertCanEditAt(grant, Number(lat), Number(lon), mouleName);
 
     const extension = fileName.split('.').pop();
     const newFileName = `moulin_${sanitizeName(mouleName)}_${timestamp()}.${extension}`;
@@ -90,10 +106,10 @@ const handlers = {
 const routes = [
   { method: 'GET', path: ['user'], handler: 'getUser' },
   { method: 'GET', path: ['gpx'], handler: 'getGpx' },
-  { method: 'POST', path: ['gpx'], handler: 'saveGpx' },
+  { method: 'POST', path: ['gpx'], handler: 'saveGpx', write: true },
   { method: 'GET', path: ['permissions'], handler: 'getPermissions' },
   { method: 'GET', path: ['photo', '*'], handler: 'getPhoto' },
-  { method: 'POST', path: ['upload-photo'], handler: 'uploadPhoto' },
+  { method: 'POST', path: ['upload-photo'], handler: 'uploadPhoto', write: true },
 ];
 
 const matchRoute = (method, segments) =>
@@ -113,12 +129,21 @@ export async function onRequest({ request, env, params }) {
   if (!user) return json({ error: 'Non authentifié', code: 'reauth' }, 401);
 
   try {
-    const accessToken = await getAccessToken(user.rt, env);
-    const context = { user, accessToken, request, fileId: segments[1] };
+    const accessToken = await getServiceAccessToken(env);
+    const grants = await loadPermissions(accessToken, env);
+    const grant = grantFor(grants, user.email);
+    if (!grant) {
+      return json({ error: 'Accès non autorisé : votre compte ne figure pas dans le fichier des autorisations' }, 403);
+    }
+    if (route.write && !canEdit(grant)) {
+      return json({ error: 'Votre compte est en lecture seule' }, 403);
+    }
+
+    const context = { user, grant, accessToken, request, fileId: segments[1] };
     return await handlers[route.handler](context);
   } catch (error) {
-    if (error instanceof ReauthRequired) {
-      return json({ error: 'Session expirée', code: 'reauth' }, 401);
+    if (error instanceof HttpError) {
+      return json({ error: error.message }, error.status);
     }
     console.error(`Erreur sur /api/${segments.join('/')}:`, error.message);
     const status = error.status >= 400 && error.status < 500 ? error.status : 500;

@@ -234,6 +234,11 @@ function App() {
       } else if (res.ok) {
         unsavedRef.current = false;
         console.log('✅ Sauvegardé sur Google Drive');
+      } else if (res.status === 403 || res.status === 400) {
+        const { error } = await res.json().catch(() => ({}));
+        showNotification(`${error || 'Modification refusée'}. Les modifications refusées sont annulées.`, 'error', 10000);
+        unsavedRef.current = false;
+        await loadFromGoogleDrive();
       } else {
         showNotification(`Sauvegarde échouée (erreur ${res.status}) : vos dernières modifications ne sont pas enregistrées`, 'error', 10000);
       }
@@ -300,6 +305,7 @@ function App() {
           const mouleName = formData.name || 'moulin';
 
           console.log('⬆️ Téléchargement vers le serveur...');
+          const { lat, lon } = points[selectedPoint];
           const res = await fetchWithAuth(`${API_URL}/api/upload-photo`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -307,10 +313,15 @@ function App() {
               mouleName,
               photoData,
               fileName: file.name,
+              lat,
+              lon,
             }),
           });
 
-          if (res.ok) {
+          if (!res.ok) {
+            const { error } = await res.json().catch(() => ({}));
+            showNotification(error || 'Envoi de la photo impossible', 'error', 10000);
+          } else {
             const photoInfo = await res.json();
             const pointIndex = selectedPoint;
 
@@ -329,10 +340,6 @@ function App() {
 
             showNotification('✅ Photo téléchargée!');
             e.target.value = '';
-          } else {
-            const errorData = await res.json();
-            console.error('Erreur serveur:', errorData);
-            showNotification('Erreur lors du téléchargement de la photo', 'error');
           }
         } finally {
           setUploadingPhoto(false);
