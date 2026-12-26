@@ -46,18 +46,23 @@ export const signToken = async (payload, secret) => {
 };
 
 export const verifyToken = async (token, secret) => {
-  const [header, body, signature] = (token || '').split('.');
-  if (!header || !body || !signature) return null;
-  const valid = await crypto.subtle.verify(
-    'HMAC',
-    await hmacKey(secret),
-    fromBase64Url(signature),
-    encoder.encode(`${header}.${body}`)
-  );
-  if (!valid) return null;
-  const payload = JSON.parse(decoder.decode(fromBase64Url(body)));
-  if (payload.exp * 1000 < Date.now()) return null;
-  return payload;
+  try {
+    const [header, body, signature] = (token || '').split('.');
+    if (!header || !body || !signature) return null;
+    const valid = await crypto.subtle.verify(
+      'HMAC',
+      await hmacKey(secret),
+      fromBase64Url(signature),
+      encoder.encode(`${header}.${body}`)
+    );
+    if (!valid) return null;
+    const payload = JSON.parse(decoder.decode(fromBase64Url(body)));
+    if (payload.exp * 1000 < Date.now()) return null;
+    return payload;
+  } catch {
+    // Jeton malformé : on traite comme une session invalide (401, reconnexion)
+    return null;
+  }
 };
 
 const pemToDer = (pem) => {
