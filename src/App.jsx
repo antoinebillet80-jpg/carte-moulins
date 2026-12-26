@@ -20,24 +20,30 @@ const photoUrl = (id) => {
   return `${API_URL}/api/photo/${id}${token ? `?token=${token}` : ''}`;
 };
 
-// Réduit la photo avant envoi (2048 px max, JPEG) : évite les gros envois base64 que le serveur ne peut pas traiter.
-// Si le navigateur ne sait pas lire le format (HEIC par exemple), l'image d'origine est envoyée telle quelle.
-const shrinkPhoto = (dataUrl, fileName) =>
+// Réduit la photo avant envoi (2048 px max, JPEG). Si le navigateur ne sait pas la lire (HEIC, par exemple),
+// l'original est envoyé tel quel. Le fichier part en binaire, sans conversion base64.
+const shrinkPhoto = (file) =>
   new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const useOriginal = () => {
+      URL.revokeObjectURL(url);
+      resolve({ blob: file, fileName: file.name });
+    };
     const img = new Image();
+    img.onerror = useOriginal;
     img.onload = () => {
       const scale = Math.min(1, 2048 / Math.max(img.width, img.height));
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(img.width * scale);
       canvas.height = Math.round(img.height * scale);
       canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-      resolve({
-        photoData: canvas.toDataURL('image/jpeg', 0.85),
-        fileName: fileName.replace(/\.[^.]+$/, '') + '.jpg',
-      });
+      URL.revokeObjectURL(url);
+      canvas.toBlob((blob) => {
+        if (!blob) return resolve({ blob: file, fileName: file.name });
+        resolve({ blob, fileName: file.name.replace(/\.[^.]+$/, '') + '.jpg' });
+      }, 'image/jpeg', 0.85);
     };
-    img.onerror = () => resolve({ photoData: dataUrl, fileName });
-    img.src = dataUrl;
+    img.src = url;
   });
 
 const fetchWithAuth = async (url, options = {}) => {
@@ -327,61 +333,47 @@ function App() {
     setUploadingPhoto(true);
 
     try {
-      const reader = new FileReader();
-      reader.onload = async (event) => {
-        console.log('📖 Lecture du fichier terminée');
-        try {
-          const photoData = event.target.result;
-          const mouleName = formData.name || 'moulin';
+      const mouleName = formData.name || 'moulin';
+      const { lat, lon } = points[selectedPoint];
 
-          console.log('⬆️ Téléchargement vers le serveur...');
-          const { lat, lon } = points[selectedPoint];
-          const shrunk = await shrinkPhoto(photoData, file.name);
-          const res = await fetchWithAuth(`${API_URL}/api/upload-photo`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              mouleName,
-              photoData: shrunk.photoData,
-              fileName: shrunk.fileName,
-              lat,
-              lon,
-            }),
-          });
+      console.log('⬆️ Téléchargement vers le serveur...');
+      const shrunk = await shrinkPhoto(file);
+      const params = new URLSearchParams({ mouleName, fileName: shrunk.fileName, lat, lon });
+      const res = await fetchWithAuth(`${API_URL}/api/upload-photo?${params}`, {
+        method: 'POST',
+        headers: { 'Content-Type': shrunk.blob.type || 'image/jpeg' },
+        body: shrunk.blob,
+      });
 
-          if (!res.ok) {
-            const { error } = await res.json().catch(() => ({}));
-            showNotification(error || 'Envoi de la photo impossible', 'error', 10000);
-          } else {
-            const photoInfo = await res.json();
-            const pointIndex = selectedPoint;
+      if (!res.ok) {
+        const { error } = await res.json().catch(() => ({}));
+        showNotification(error || 'Envoi de la photo impossible', 'error', 10000);
+      } else {
+        const photoInfo = await res.json();
+        const pointIndex = selectedPoint;
 
-            console.log('✅ Photo uploadée avec succès');
-            setPhotos((prev) => ({
-              ...prev,
-              [pointIndex]: [
-                ...(prev[pointIndex] || []),
-                {
-                  id: photoInfo.id,
-                  name: photoInfo.name,
-                  webViewLink: photoInfo.webViewLink,
-                },
-              ],
-            }));
+        console.log('✅ Photo uploadée avec succès');
+        setPhotos((prev) => ({
+          ...prev,
+          [pointIndex]: [
+            ...(prev[pointIndex] || []),
+            {
+              id: photoInfo.id,
+              name: photoInfo.name,
+              webViewLink: photoInfo.webViewLink,
+            },
+          ],
+        }));
 
-            showNotification('✅ Photo téléchargée!');
-            e.target.value = '';
-          }
-        } finally {
-          setUploadingPhoto(false);
-          console.log('🏁 Téléchargement terminé');
-        }
-      };
-      reader.readAsDataURL(file);
+        showNotification('✅ Photo téléchargée!');
+        e.target.value = '';
+      }
     } catch (error) {
       console.error('Erreur:', error);
       showNotification('Erreur en uploadant la photo', 'error');
+    } finally {
       setUploadingPhoto(false);
+      console.log('🏁 Téléchargement terminé');
     }
   };
 

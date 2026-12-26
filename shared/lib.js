@@ -279,18 +279,12 @@ const concatBytes = (chunks) => {
   return result;
 };
 
-const mimeTypeFor = (extension) => {
-  const map = { png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic' };
-  return map[extension.toLowerCase()] || 'image/jpeg';
-};
-
-export const uploadPhotoToDrive = async (accessToken, folderId, fileName, base64Data, extension) => {
+export const uploadPhotoToDrive = async (accessToken, folderId, fileName, bytes, mimeType) => {
   const boundary = `moulins${crypto.randomUUID()}`;
-  const mimeType = mimeTypeFor(extension);
   const metadata = JSON.stringify({ name: fileName, parents: [folderId] });
   const body = concatBytes([
     encoder.encode(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`),
-    Uint8Array.from(atob(base64Data), (char) => char.charCodeAt(0)),
+    bytes,
     encoder.encode(`\r\n--${boundary}--`),
   ]);
   const response = await driveRequest(accessToken, `${DRIVE_UPLOAD}/files?uploadType=multipart&fields=id,name,webViewLink`, {

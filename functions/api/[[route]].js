@@ -17,6 +17,7 @@ import {
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+const MAX_PHOTO_BYTES = 25 * 1024 * 1024;
 
 const authenticate = async (request, env) => {
   const header = request.headers.get('Authorization');
@@ -86,18 +87,25 @@ const handlers = {
     });
   },
 
+  // Le fichier arrive en binaire (corps de la requête), les infos du moulin dans l'adresse
   async uploadPhoto({ accessToken, grant, request }) {
-    const { mouleName, photoData, fileName, lat, lon } = await request.json();
-    if (!mouleName || !photoData || !fileName) {
+    const params = new URL(request.url).searchParams;
+    const mouleName = params.get('mouleName');
+    const fileName = params.get('fileName');
+    if (!mouleName || !fileName) {
       throw new HttpError(400, 'Données manquantes');
     }
-    await assertCanEditAt(grant, Number(lat), Number(lon), mouleName);
+    await assertCanEditAt(grant, Number(params.get('lat')), Number(params.get('lon')), mouleName);
+
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.length === 0) throw new HttpError(400, 'Fichier vide');
+    if (bytes.length > MAX_PHOTO_BYTES) throw new HttpError(413, 'Photo trop lourde (25 Mo maximum)');
+    const mimeType = request.headers.get('Content-Type') || 'image/jpeg';
 
     const extension = fileName.split('.').pop();
     const newFileName = `moulin_${sanitizeName(mouleName)}_${timestamp()}.${extension}`;
-    const base64Data = photoData.includes(',') ? photoData.split(',')[1] : photoData;
     const folderId = await findOrCreatePhotosFolder(accessToken);
-    const file = await uploadPhotoToDrive(accessToken, folderId, newFileName, base64Data, extension);
+    const file = await uploadPhotoToDrive(accessToken, folderId, newFileName, bytes, mimeType);
 
     return json({ id: file.id, name: newFileName, webViewLink: file.webViewLink });
   },
