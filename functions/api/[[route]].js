@@ -73,7 +73,7 @@ const handlers = {
   },
 
   async getPermissions({ grant }) {
-    return json({ canEdit: canEdit(grant) });
+    return json({ canEdit: canEdit(grant), all: grant.all, departments: [...grant.departments].sort() });
   },
 
   async getPhoto({ accessToken, fileId }) {
@@ -146,7 +146,7 @@ export async function onRequest({ request, env, params }) {
       return json({ error: error.message }, error.status);
     }
     console.error(`Erreur sur /api/${segments.join('/')}:`, error.message);
-    const status = error.status >= 400 && error.status < 500 ? error.status : 500;
-    return json({ error: 'Erreur côté serveur' }, status);
+    // Une erreur Drive (fichier introuvable, accès refusé) est une erreur de configuration du serveur, pas un 4xx du client
+    return json({ error: 'Erreur côté serveur' }, 500);
   }
 }

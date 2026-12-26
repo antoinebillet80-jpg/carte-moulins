@@ -39,8 +39,11 @@ function App() {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [lightbox, setLightbox] = useState(null);
   const [canEdit, setCanEdit] = useState(false);
+  const [scope, setScope] = useState(null); // { all, departments: Set } ou null tant que non chargé
+  const [outOfScope, setOutOfScope] = useState(null); // code du département si le point est hors périmètre
   const loadedRef = useRef(false);
   const unsavedRef = useRef(false);
+  const scopeCheckRef = useRef(0);
 
   useEffect(() => {
     const warnIfUnsaved = (event) => {
@@ -99,6 +102,7 @@ function App() {
       if (res.ok) {
         const data = await res.json();
         setCanEdit(data.canEdit);
+        setScope({ all: data.all, departments: new Set(data.departments) });
         console.log(`📝 Permissions vérifiées: ${data.canEdit ? 'EDIT' : 'VIEW'}`);
       } else {
         console.error('Erreur permissions:', res.status);
@@ -115,6 +119,7 @@ function App() {
     setPoints([]);
     setPhotos({});
     setSelectedPoint(null);
+    setOutOfScope(null);
     setFormData({ name: '', desc: '', lat: '', lon: '' });
     try {
       const res = await fetchWithAuth(`${API_URL}/api/gpx`);
@@ -236,7 +241,7 @@ function App() {
         console.log('✅ Sauvegardé sur Google Drive');
       } else if (res.status === 403 || res.status === 400) {
         const { error } = await res.json().catch(() => ({}));
-        showNotification(`${error || 'Modification refusée'}. Les modifications refusées sont annulées.`, 'error', 10000);
+        showAlert(`${error || 'Modification refusée'}. Les modifications refusées sont annulées.`);
         unsavedRef.current = false;
         await loadFromGoogleDrive();
       } else {
@@ -277,6 +282,11 @@ function App() {
 
   const showConfirmation = (message, onConfirm, onCancel) => {
     setConfirmation({ message, onConfirm, onCancel });
+  };
+
+  // Message bloquant : reste affiché jusqu'à ce que l'utilisateur clique sur OK
+  const showAlert = (message) => {
+    setConfirmation({ message, alertOnly: true });
   };
 
   const handleUploadPhoto = async (e) => {
@@ -393,6 +403,29 @@ function App() {
     setLightbox({ pointIndex, photoIndex: newIndex });
   };
 
+  // Département d'un point (même source que le serveur). Renvoie null si indéterminé.
+  const departmentAt = async (lat, lon) => {
+    const params = new URLSearchParams({ lat: String(lat), lon: String(lon), fields: 'departement', format: 'json' });
+    const res = await fetch(`https://geo.api.gouv.fr/communes?${params}`);
+    if (!res.ok) return null;
+    const communes = await res.json();
+    return communes[0]?.departement?.code ?? null;
+  };
+
+  // Verrouille le formulaire dès qu'un point est hors des départements de l'utilisateur.
+  // Indicatif seulement : le serveur refuse de toute façon l'enregistrement.
+  const checkScope = async (lat, lon) => {
+    const requestId = ++scopeCheckRef.current;
+    setOutOfScope(null);
+    if (!canEdit || !scope || scope.all || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+
+    const department = await departmentAt(lat, lon).catch(() => null);
+    if (requestId !== scopeCheckRef.current) return; // réponse périmée
+    if (department && !scope.departments.has(department)) {
+      setOutOfScope(department);
+    }
+  };
+
   const handleMapClick = (latlng) => {
     setTempMarkerPos({ lat: latlng.lat, lon: latlng.lng });
     setFormData({
@@ -402,16 +435,25 @@ function App() {
       lon: latlng.lng.toFixed(6),
     });
     setSelectedPoint(null);
+    checkScope(latlng.lat, latlng.lng);
   };
 
   const handleClearTemp = () => {
+    scopeCheckRef.current++;
+    setOutOfScope(null);
     setTempMarkerPos(null);
     setFormData({ name: '', desc: '', lat: '', lon: '' });
   };
 
+  const outOfScopeMessage = `Ce moulin se trouve hors de vos départements (dép. ${outOfScope}). Modification impossible.`;
+
   const handleAddPoint = () => {
     if (!canEdit) {
       showNotification('Vous n\'avez que les droits de lecture sur ce fichier', 'error');
+      return;
+    }
+    if (outOfScope) {
+      showAlert(outOfScopeMessage);
       return;
     }
 
@@ -446,6 +488,7 @@ function App() {
       setFormData({ name: '', desc: '', lat: '', lon: '' });
       setSelectedPoint(null);
       setTempMarkerPos(null);
+      setOutOfScope(null);
     });
   };
 
@@ -457,11 +500,16 @@ function App() {
       lat: points[idx].lat,
       lon: points[idx].lon,
     });
+    checkScope(points[idx].lat, points[idx].lon);
   };
 
   const handleDeletePoint = () => {
     if (!canEdit) {
       showNotification('Vous n\'avez que les droits de lecture sur ce fichier', 'error');
+      return;
+    }
+    if (outOfScope) {
+      showAlert(outOfScopeMessage);
       return;
     }
 
@@ -483,26 +531,34 @@ function App() {
         <div className="modal-overlay">
           <div className="modal">
             <p className="modal-message">{confirmation.message}</p>
-            <div className="modal-buttons">
-              <button
-                className="btn-cancel"
-                onClick={() => {
-                  confirmation.onCancel?.();
-                  setConfirmation(null);
-                }}
-              >
-                Annuler
-              </button>
-              <button
-                className="btn-confirm"
-                onClick={() => {
-                  confirmation.onConfirm();
-                  setConfirmation(null);
-                }}
-              >
-                Confirmer
-              </button>
-            </div>
+            {confirmation.alertOnly ? (
+              <div className="modal-buttons">
+                <button className="btn-confirm" onClick={() => setConfirmation(null)}>
+                  OK
+                </button>
+              </div>
+            ) : (
+              <div className="modal-buttons">
+                <button
+                  className="btn-cancel"
+                  onClick={() => {
+                    confirmation.onCancel?.();
+                    setConfirmation(null);
+                  }}
+                >
+                  Annuler
+                </button>
+                <button
+                  className="btn-confirm"
+                  onClick={() => {
+                    confirmation.onConfirm();
+                    setConfirmation(null);
+                  }}
+                >
+                  Confirmer
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -580,21 +636,27 @@ function App() {
         <div className="form-section">
           <h2>{selectedPoint !== null ? 'Modifier' : 'Ajouter'} un point</h2>
 
+          {outOfScope && (
+            <p style={{ color: '#b00020', margin: '0 0 8px' }}>
+              Ce point est hors de vos départements (dép. {outOfScope}). Vous ne pouvez pas le modifier.
+            </p>
+          )}
+
           <input
             type="text"
             placeholder="Nom du moulin"
             value={formData.name}
             onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-            disabled={!canEdit}
-            readOnly={!canEdit}
+            disabled={!canEdit || outOfScope !== null}
+            readOnly={!canEdit || outOfScope !== null}
           />
 
           <textarea
             placeholder="Description"
             value={formData.desc}
             onChange={(e) => setFormData({ ...formData, desc: e.target.value })}
-            disabled={!canEdit}
-            readOnly={!canEdit}
+            disabled={!canEdit || outOfScope !== null}
+            readOnly={!canEdit || outOfScope !== null}
           />
 
           <div className="coord-group">
@@ -603,18 +665,20 @@ function App() {
               placeholder="Latitude"
               value={formData.lat}
               onChange={(e) => setFormData({ ...formData, lat: e.target.value })}
+              onBlur={() => checkScope(parseFloat(formData.lat), parseFloat(formData.lon))}
               step="0.000001"
-              disabled={!canEdit}
-              readOnly={!canEdit}
+              disabled={!canEdit || outOfScope !== null}
+              readOnly={!canEdit || outOfScope !== null}
             />
             <input
               type="number"
               placeholder="Longitude"
               value={formData.lon}
               onChange={(e) => setFormData({ ...formData, lon: e.target.value })}
+              onBlur={() => checkScope(parseFloat(formData.lat), parseFloat(formData.lon))}
               step="0.000001"
-              disabled={!canEdit}
-              readOnly={!canEdit}
+              disabled={!canEdit || outOfScope !== null}
+              readOnly={!canEdit || outOfScope !== null}
             />
           </div>
 
