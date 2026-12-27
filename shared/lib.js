@@ -1,11 +1,8 @@
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 
 export const GPX_FILE_ID = '1myT98nNDyv38SuY87UQrZjgVXea167yP';
-export const PARENT_FOLDER_ID = '13CQtu_ReSOaveZGdfEUGKkz3O1ZPzxOX';
-export const PHOTOS_FOLDER_NAME = 'Moulins_Photos';
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3';
-const DRIVE_UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive';
 const SESSION_TTL_SECONDS = 7 * 24 * 3600;
@@ -250,49 +247,31 @@ export const diffWaypoints = (before, after) => ({
   added: minus(after, before),
 });
 
-export const findOrCreatePhotosFolder = async (accessToken) => {
-  const query = `name='${PHOTOS_FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and '${PARENT_FOLDER_ID}' in parents and trashed=false`;
-  const search = new URLSearchParams({ q: query, spaces: 'drive', fields: 'files(id,name)', pageSize: '1' });
-  const found = await (await driveRequest(accessToken, `${DRIVE_API}/files?${search}`)).json();
-  if (found.files && found.files.length > 0) return found.files[0].id;
-
-  const created = await driveRequest(accessToken, `${DRIVE_API}/files?fields=id`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name: PHOTOS_FOLDER_NAME,
-      mimeType: 'application/vnd.google-apps.folder',
-      parents: [PARENT_FOLDER_ID],
-    }),
-  });
-  return (await created.json()).id;
+const bytesToBase64 = (bytes) => {
+  let binary = '';
+  const chunkSize = 0x8000; // évite de dépasser la taille maximale des arguments
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 };
 
-const concatBytes = (chunks) => {
-  const total = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  const result = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
+// Envoie la photo au script Apps Script, qui la crée dans Drive avec les droits du compte de l'association
+export const uploadPhotoViaScript = async (env, fileName, mimeType, bytes) => {
+  if (!env.APPS_SCRIPT_URL || !env.PHOTO_SECRET) {
+    throw new HttpError(500, 'Variables APPS_SCRIPT_URL ou PHOTO_SECRET absentes sur le serveur');
+  }
+  const response = await fetch(env.APPS_SCRIPT_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ secret: env.PHOTO_SECRET, fileName, mimeType, data: bytesToBase64(bytes) }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result || result.error) {
+    const detail = result?.error ?? `code ${response.status}`;
+    throw new HttpError(502, `Envoi de la photo vers Google échoué : ${detail}`);
   }
   return result;
-};
-
-export const uploadPhotoToDrive = async (accessToken, folderId, fileName, bytes, mimeType) => {
-  const boundary = `moulins${crypto.randomUUID()}`;
-  const metadata = JSON.stringify({ name: fileName, parents: [folderId] });
-  const body = concatBytes([
-    encoder.encode(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`),
-    bytes,
-    encoder.encode(`\r\n--${boundary}--`),
-  ]);
-  const response = await driveRequest(accessToken, `${DRIVE_UPLOAD}/files?uploadType=multipart&fields=id,name,webViewLink`, {
-    method: 'POST',
-    headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
-    body,
-  });
-  return response.json();
 };
 
 export const json = (data, status = 200) =>

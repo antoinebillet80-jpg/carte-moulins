@@ -5,13 +5,12 @@ import {
   canEdit,
   diffWaypoints,
   driveRequest,
-  findOrCreatePhotosFolder,
   getServiceAccessToken,
   grantFor,
   json,
   loadPermissions,
   parseWaypoints,
-  uploadPhotoToDrive,
+  uploadPhotoViaScript,
   verifyToken,
 } from '../../shared/lib.js';
 
@@ -87,8 +86,9 @@ const handlers = {
     });
   },
 
-  // Le fichier arrive en binaire (corps de la requête), les infos du moulin dans l'adresse
-  async uploadPhoto({ accessToken, grant, request }) {
+  // Le fichier arrive en binaire (corps de la requête), les infos du moulin dans l'adresse.
+  // Il est transmis au script Apps Script, qui le crée dans Drive avec les droits de l'association.
+  async uploadPhoto({ env, grant, request }) {
     const params = new URL(request.url).searchParams;
     const mouleName = params.get('mouleName');
     const fileName = params.get('fileName');
@@ -104,8 +104,7 @@ const handlers = {
 
     const extension = fileName.split('.').pop();
     const newFileName = `moulin_${sanitizeName(mouleName)}_${timestamp()}.${extension}`;
-    const folderId = await findOrCreatePhotosFolder(accessToken);
-    const file = await uploadPhotoToDrive(accessToken, folderId, newFileName, bytes, mimeType);
+    const file = await uploadPhotoViaScript(env, newFileName, mimeType, bytes);
 
     return json({ id: file.id, name: newFileName, webViewLink: file.webViewLink });
   },
@@ -147,7 +146,7 @@ export async function onRequest({ request, env, params }) {
       return json({ error: 'Votre compte est en lecture seule' }, 403);
     }
 
-    const context = { user, grant, accessToken, request, fileId: segments[1] };
+    const context = { user, grant, accessToken, request, env, fileId: segments[1] };
     return await handlers[route.handler](context);
   } catch (error) {
     if (error instanceof HttpError) {
